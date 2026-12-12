@@ -1,0 +1,42 @@
+#### Headless demo image for IPC-GraspSim (ICRA 2022), CPU only.
+####
+#### Layered on the image built from the upstream, untouched docker/Dockerfile (Ubuntu 20.04,
+#### IPC C++ simulator compiled in /IPC_sim/build, Python deps trimesh/autolab_core/...).
+#### This layer adds what the upstream image expects to be bind-mounted at run time
+#### (tools/, dexgrasp_data/ from the bundled data.zip, output/) plus the demo driver.
+####
+#### Build (from the repository root):
+####   docker build --progress=plain -t osrr/berkeleyautomation__ipc-graspsim:upstream -f docker/Dockerfile .
+####   docker build --progress=plain -t osrr/berkeleyautomation__ipc-graspsim:demo -f docker/Dockerfile.demo .
+####
+#### Run (simulates cube_3cm grasps 0,2,3,5,6,8,19,22 once each (~20 s per grasp with 6 CPUs) with
+#### the script defaults E=1e8, mu=0.3, 2 s at dt=0.02 (close, then lift); evaluates the final
+#### frame with the upstream contact test + a lift check and compares with the physical YuMi
+#### trials stored in the JSON (5 per grasp); prints `[demo] RESULT: PASS|FAIL`):
+####   docker run --rm --name osrr_ipcgrasp --cpus 6 osrr/berkeleyautomation__ipc-graspsim:demo
+#### Options (environment variables): -e DEMO_GRASPS=0,1,2 (all 25: $(seq -s, 0 24)) -e DEMO_TRIALS=1 -e DEMO_SEED=0
+####   -e DEMO_TIMEOUT=1800 (per simulation) -e DEMO_EXTRA="--sharp" (extra phys_grasp_ipc.py args)
+#### Keep the meshes on the host: add -v $PWD/output:/IPC_sim/output
+#### Upstream single-grasp entry point (same as docker/run.sh, without bind mounts):
+####   docker run --rm osrr/berkeleyautomation__ipc-graspsim:demo python3 tools/grasping/phys_grasp_ipc.py cube_3cm 0
+ARG BASE_IMAGE=osrr/berkeleyautomation__ipc-graspsim:upstream
+FROM ${BASE_IMAGE}
+
+RUN apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends unzip && \
+    rm -rf /var/lib/apt/lists/*
+## Bit-rot fix: the upstream image installs unpinned pip packages; ruamel.yaml >= 0.18 removed
+## yaml.load(), which autolab_core.YamlConfig (used by phys_grasp_ipc.py) still calls.
+RUN python3 -m pip install --no-cache-dir "ruamel.yaml<0.18"
+
+WORKDIR /IPC_sim
+COPY ["./tools/", "/IPC_sim/tools/"]
+COPY ["./data.zip", "/tmp/data.zip"]
+RUN unzip -q /tmp/data.zip -d /IPC_sim && rm /tmp/data.zip && mkdir -p /IPC_sim/output
+## Upstream bug: phys_grasp_ipc.py runs `python3 batch.py`, and batch.py builds the binary path
+## as os.path.dirname(__file__) + '/build/IPC_bin' = '/build/IPC_bin' (dirname is empty).
+## Point /build at the real build directory instead of editing the tracked file.
+RUN ln -s /IPC_sim/build /build
+COPY ["./docker/demo/", "/IPC_sim/docker/demo/"]
+
+ENV PYOPENGL_PLATFORM=osmesa
+CMD ["python3", "/IPC_sim/docker/demo/run_grasps.py"]
